@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Présences</title>
+<style>
+:root{--bg:#f4f4f4;--card:#fff;--tx:#111;--mut:#666;--line:#ddd;--btn:#111;--btnt:#fff}
+@media (prefers-color-scheme:dark){:root{--bg:#111;--card:#1b1b1b;--tx:#eee;--mut:#999;--line:#333;--btn:#eee;--btnt:#111}}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.4 system-ui,sans-serif;background:var(--bg);color:var(--tx)}
+main{max-width:860px;margin:0 auto;padding:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:14px}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:0 0 10px}
+.mut{color:var(--mut);font-size:13px}
+input,button,select{font:inherit;padding:9px 11px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--tx)}
+button{background:var(--btn);color:var(--btnt);border:0;cursor:pointer}
+button.sec{background:transparent;color:var(--tx);border:1px solid var(--line)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
+.big{font-size:34px;font-weight:700}
+.wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font-size:12px;color:var(--mut);font-weight:600}
+.pill{display:inline-block;padding:2px 8px;border-radius:99px;border:1px solid var(--line);font-size:12px}
+.err{color:#b00020;margin-top:8px}
+.hide{display:none}
+</style>
+</head>
+<body>
+<main>
+<!-- ===== CONFIGURATION : à remplir une seule fois ===== -->
+<script>
+const SUPABASE_URL = "https://usuwaurhcasibifyuawi.supabase.co";
+const SUPABASE_KEY = "sb_publishable_0KTVlkImbTR-guKO1bOFDQ_vFUSWOlH";   // jamais la clé service_role / secret
+</script>
+
+<section id="login" class="card hide">
+  <h1>Présences</h1>
+  <p class="mut">Connexion réservée à l’administrateur.</p>
+  <div class="row">
+    <input id="email" type="email" placeholder="E-mail" autocomplete="username">
+    <input id="pwd" type="password" placeholder="Mot de passe" autocomplete="current-password">
+    <button id="btnLogin">Se connecter</button>
+  </div>
+  <div id="loginErr" class="err"></div>
+</section>
+
+<section id="app" class="hide">
+  <div class="row" style="justify-content:space-between">
+    <div><h1>Présences</h1><div class="mut" id="maj">…</div></div>
+    <button class="sec" id="btnOut">Déconnexion</button>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between;margin:0">
+      <div><div class="mut">Présents maintenant</div><div class="big" id="nbPresents">–</div></div>
+      <div><div class="mut">Déjà partis aujourd’hui</div><div class="big" id="nbPartis">–</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Qui est là</h2>
+    <div class="wrap"><table><thead><tr><th>Nom</th><th>Arrivé à</th><th>Depuis</th></tr></thead><tbody id="tPresents"></tbody></table></div>
+    <div id="vide" class="mut hide">Personne n’est présent pour le moment.</div>
+  </div>
+
+  <div class="card">
+    <h2>Historique</h2>
+    <div class="row">
+      <input id="fNom" type="search" placeholder="Rechercher un nom">
+      <select id="fType">
+        <option value="">Entrées et sorties</option>
+        <option value="ENTREE">Entrées seulement</option>
+        <option value="SORTIE">Sorties seulement</option>
+      </select>
+    </div>
+    <div class="row">
+      <label class="mut">Du <input id="fDu" type="date"></label>
+      <label class="mut">au <input id="fAu" type="date"></label>
+      <button id="btnChercher">Rechercher</button>
+      <button class="sec" id="btnTout">Tout l’historique</button>
+    </div>
+    <div class="wrap"><table><thead><tr><th>Date</th><th>Heure</th><th>Nom</th><th>Type</th><th>Durée</th></tr></thead><tbody id="tHisto"></tbody></table></div>
+    <div class="mut" id="infoHisto" style="margin-top:8px"></div>
+  </div>
+  <div id="appErr" class="err"></div>
+</section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let session = null, timer = null;
+
+function charger(){ try{ session = JSON.parse(localStorage.getItem("sb_session")||"null"); }catch(e){ session=null; } }
+function sauver(s){ session = s; try{ s ? localStorage.setItem("sb_session", JSON.stringify(s)) : localStorage.removeItem("sb_session"); }catch(e){} }
+
+async function auth(grant, body){
+  const r = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=${grant}`, {
+    method:"POST", headers:{ "apikey":SUPABASE_KEY, "Content-Type":"application/json" }, body:JSON.stringify(body) });
+  const j = await r.json();
+  if(!r.ok) throw new Error(j.error_description || j.msg || j.message || ("Erreur " + r.status));
+  return { access_token:j.access_token, refresh_token:j.refresh_token };
+}
+
+async function api(path, retry=true){
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+    headers:{ "apikey":SUPABASE_KEY, "Authorization":"Bearer " + session.access_token } });
+  if((r.status===401) && retry && session.refresh_token){
+    try{ sauver(await auth("refresh_token", { refresh_token:session.refresh_token })); return api(path, false); }
+    catch(e){ deconnecter(); throw new Error("Session expirée, reconnecte-toi."); }
+  }
+  if(!r.ok){ const t = await r.text(); throw new Error(`Erreur ${r.status} : ${t}`); }
+  return r.json();
+}
+
+const dayStr = d => d.toISOString().slice(0,10);
+const hhmm = iso => new Date(iso).toLocaleTimeString("fr-FR",{timeZone:"UTC",hour:"2-digit",minute:"2-digit",second:"2-digit"});
+const jjmm = iso => new Date(iso).toLocaleDateString("fr-FR",{timeZone:"UTC"});
+function depuis(iso){
+  const s = Math.max(0, Math.floor((Date.now() - new Date(iso))/1000));
+  return String(Math.floor(s/3600)).padStart(2,"0")+"h"+String(Math.floor(s%3600/60)).padStart(2,"0");
+}
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+// du / au : "AAAA-MM-JJ" (vide = pas de limite) ; nom : recherche partielle ; type : "", ENTREE ou SORTIE
+function requete(du, au, nom, type, ordre, limite){
+  let q = `pointages?select=uid,nom,type,date_heure,duree&order=date_heure.${ordre}&limit=${limite}`;
+  if(du) q += `&date_heure=gte.${du}T00:00:00Z`;
+  if(au) q += `&date_heure=lt.${dayStr(new Date(new Date(au + "T00:00:00Z").getTime() + 86400000))}T00:00:00Z`;
+  if(nom) q += `&nom=ilike.${encodeURIComponent("*" + nom + "*")}`;
+  if(type) q += `&type=eq.${type}`;
+  return api(q);
+}
+
+async function rafraichir(){
+  $("appErr").textContent = "";
+  try{
+    const auj = dayStr(new Date());
+    const eventsAuj = await requete(auj, auj, "", "", "asc", 1000);   // sert à calculer les présents
+    const histo = await requete($("fDu").value, $("fAu").value, $("fNom").value.trim(), $("fType").value, "desc", 500);
+
+    const dernier = {};
+    eventsAuj.forEach(e => { dernier[e.uid] = e; });                  // dernier événement de chaque personne
+    const vus = Object.values(dernier);
+    const presents = vus.filter(e => e.type === "ENTREE").sort((a,b)=>a.date_heure.localeCompare(b.date_heure));
+
+    $("nbPresents").textContent = presents.length;
+    $("nbPartis").textContent = vus.length - presents.length;
+    $("tPresents").innerHTML = presents.map(e => `<tr><td>${esc(e.nom)}</td><td>${hhmm(e.date_heure)}</td><td>${depuis(e.date_heure)}</td></tr>`).join("");
+    $("vide").classList.toggle("hide", presents.length > 0);
+
+    $("tHisto").innerHTML = histo.map(e => `<tr><td>${jjmm(e.date_heure)}</td><td>${hhmm(e.date_heure)}</td><td>${esc(e.nom)}</td><td><span class="pill">${e.type==="ENTREE"?"Entrée":"Sortie"}</span></td><td>${e.duree && e.duree!=="--:--:--" ? esc(e.duree) : "–"}</td></tr>`).join("")
+      || `<tr><td colspan="5" class="mut">Aucun pointage trouvé.</td></tr>`;
+    $("infoHisto").textContent = histo.length + " résultat(s)" + (histo.length >= 500 ? " : seuls les 500 plus récents sont affichés, précise ta recherche" : "") + " · heures en UTC (= heure du Togo)";
+    $("maj").textContent = "Mis à jour à " + new Date().toLocaleTimeString("fr-FR");
+  }catch(e){ $("appErr").textContent = e.message; }
+}
+
+function afficher(){
+  const ok = !!session;
+  $("login").classList.toggle("hide", ok);
+  $("app").classList.toggle("hide", !ok);
+  clearInterval(timer);
+  if(ok){
+    if(!$("fDu").value && !$("fAu").value){ $("fDu").value = $("fAu").value = dayStr(new Date()); }
+    rafraichir();
+    timer = setInterval(rafraichir, 10000);
+  }
+}
+function deconnecter(){ sauver(null); afficher(); }
+
+$("btnLogin").onclick = async () => {
+  $("loginErr").textContent = "";
+  try{ sauver(await auth("password", { email:$("email").value.trim(), password:$("pwd").value })); $("pwd").value=""; afficher(); }
+  catch(e){ $("loginErr").textContent = e.message; }
+};
+$("pwd").addEventListener("keydown", e => { if(e.key==="Enter") $("btnLogin").click(); });
+$("btnOut").onclick = deconnecter;
+$("btnChercher").onclick = rafraichir;
+$("fNom").addEventListener("keydown", e => { if(e.key==="Enter") rafraichir(); });
+$("fType").onchange = rafraichir;
+$("btnTout").onclick = () => { $("fDu").value = $("fAu").value = $("fNom").value = $("fType").value = ""; rafraichir(); };
+
+if(SUPABASE_KEY.startsWith("COLLE_ICI")){ document.body.innerHTML = "<main><div class='card'>Ouvre ce fichier dans un éditeur de texte et remplace SUPABASE_KEY par ta clé anon / publishable.</div></main>"; }
+else { charger(); afficher(); }
+</script>
+</body>
+</html>
